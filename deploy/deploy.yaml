@@ -1,0 +1,9 @@
+# How the server deploys this app (shared deploy: /opt/deploy on the server).
+# Read from the commit being deployed. All keys: /opt/deploy/configs/example.deploy.yaml
+images: [ghcr.io/speedle-phd/email_provider]   # CI deploys by digest: "<commit> sha256:…"
+project_name: email-service
+compose_files: [docker-compose.yaml]   # not docker-compose.dev.yaml
+required_files: [.notification.env]
+services: [email]
+wait_seconds: 300
+source_label: https://github.com/Speedle-phd/email_provider

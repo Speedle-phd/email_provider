@@ -59,8 +59,6 @@ jobs:
       - name: Workflow syntax (actionlint) and deploy script (shellcheck)
         run: |
           docker compose -f "$TOOLS" run --rm -T -v "$PWD:/repo:ro" -w /repo actionlint -color
-          docker compose -f "$TOOLS" run --rm -T -v "$PWD:/repo:ro" -w /repo \
-            --entrypoint shellcheck actionlint deploy/deploy.sh
 
   checks:
     name: Production image, tests, and startup
@@ -79,7 +77,6 @@ jobs:
           cp .notification.env.example .notification.env
       - name: Validate production and development Compose
         run: |
-          bash -n deploy/deploy.sh
           docker compose config --quiet
           docker compose -f docker-compose.yaml -f docker-compose.dev.yaml config --quiet
           docker compose -f "$TOOLS" config --quiet
@@ -167,33 +164,33 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+  # Starts this commit on the server. No secrets: GitHub signs a short-lived token for this
+  # repo and commit, the server checks it (https://speedle.dev/deploy) and deploys that commit:
+  # backup, pull, start, wait until healthy, roll back on failure.
   deploy:
-    name: Deploy to server
+    name: Deploy to the server
     needs: [images]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: production
+    timeout-minutes: 20
+    environment: production # shows the deploy history on GitHub
+    permissions:
+      id-token: write # lets this job ask GitHub for the token; nothing else
     concurrency:
       group: deploy-production
-      cancel-in-progress: false
+      cancel-in-progress: false # never stop a deploy halfway
     steps:
-      - name: Deploy tested commit by image digest
+      - name: Deploy ${{ github.sha }}
         env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          DIGEST: ${{ needs.images.outputs.digest }}
+          AUDIENCE: https://speedle.dev/deploy
+          DIGEST: ${{ needs.images.outputs.digest }} # pull exactly the image CI built
         run: |
-          : "${SSH_HOST:?Set SSH_HOST}"
-          : "${SSH_PRIVATE_KEY:?Set SSH_PRIVATE_KEY}"
-          : "${SSH_KNOWN_HOSTS:?Set SSH_KNOWN_HOSTS}"
-          : "${DIGEST:?Missing image digest}"
-          install -m 700 -d ~/.ssh
-          trap 'rm -f ~/.ssh/deploy_key' EXIT
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key -p 22 -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
-            "deploy@$SSH_HOST" "$GITHUB_SHA $DIGEST"
+          token="$(curl -sSf -G -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)"
+          echo "::add-mask::$token"
+          body='{}'
+          [ -z "$DIGEST" ] || body="{\"digest\":\"$DIGEST\"}"
+          # The server streams the deploy log; its last line is "DEPLOY OK" or "DEPLOY FAILED (exit N)".
+          curl -sS -N --fail-with-body --max-time 1100 -X POST "$AUDIENCE" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$body" | tee deploy.log
+          [ "$(tail -n 1 deploy.log)" = "DEPLOY OK" ]
