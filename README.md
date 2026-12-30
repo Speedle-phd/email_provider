@@ -104,7 +104,7 @@ the same for CI's lint tools. After editing an `.in` file, regenerate its lock
 file with the same Python as the image:
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src python:3.15.2-slim-trixie sh -c \
+docker run --rm -v "$PWD:/src" -w /src python:3.15.3-slim-trixie sh -c \
   'pip install -q pip-tools && pip-compile -q --generate-hashes --strip-extras --allow-unsafe requirements.in'
 ```
 
